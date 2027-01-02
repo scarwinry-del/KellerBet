@@ -288,6 +288,10 @@ $("ajout").onsubmit = async e => {
 };
 demarrer();
 }
+<script>
+document.getElementById("voir").onchange = e => {
+  document.getElementById("mdp").type = e.target.checked ? "text" : "password";
+};
 </script>
 </body>
 </html>
