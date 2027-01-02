@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Keller Bet - Gestion</title>
+<style>
+:root{--bg:#eef3ef;--card:#fff;--ink:#10231a;--mute:#5d6f65;--top:#0f5a3c}
+@media (prefers-color-scheme:dark){:root{--bg:#0c1611;--card:#16251d;--ink:#eaf4ee;--mute:#9bb0a4;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:0 12px 32px}
+h1{background:#111;color:#fff;margin:0 -12px;padding:16px;font-size:20px}
+h2{font-size:17px}
+form,article{background:var(--card);border-radius:10px;padding:12px;margin-bottom:10px}
+form{display:grid;gap:8px}
+label{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+input,select{font:16px system-ui;padding:10px;border-radius:8px;border:1px solid var(--mute);background:var(--bg);color:var(--ink);min-width:0}
+button{font:700 14px system-ui;padding:11px;border:0;border-radius:8px;background:var(--top);color:#fff;cursor:pointer}
+.ligne{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.actions input{width:80px}
+.non{background:#b3261e}.gris{background:#666}
+small{color:var(--mute)}
+#msg{position:sticky;top:0;background:#ffc43d;color:#10231a;padding:10px;text-align:center;font-weight:700}
+#msg:empty{display:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Keller Bet - Gestion</h1>
+<p id="msg" role="status"></p>
+<form id="login" hidden>
+<label>Adresse e-mail<input id="email" type="email" autocomplete="email" required></label>
+<label>Mot de passe<input id="mdp" type="password" autocomplete="current-password" required></label>
+<label style="display:flex;gap:8px"><input id="voir" type="checkbox"> Afficher le mot de passe</label>
+<button>Se connecter</button>
+</form>
+<div id="admin" hidden>
+<h2>Ajouter un pronostic</h2>
+<form id="ajout">
+<div class="ligne"><label>Date<input id="date" type="date" required></label><label>Heure<input id="heure" type="time" required></label></div>
+<label>Championnat<input id="ligue" list="ligues" required></label>
+<datalist id="ligues"><option>Premier League<option>Championship<option>League One<option>Liga Portugal<option>Ligue 1<option>La Liga<option>Serie A<option>Bundesliga</datalist>
+<div class="ligne"><label>Équipe à domicile<input id="a" required></label><label>Équipe à l’extérieur<input id="b" required></label></div>
+<label>Type de pari<select id="type"></select></label>
+<label id="lval" hidden><span id="lvaltxt"></span><input id="val"></label>
+<label>Texte affiché aux membres<input id="prono"></label>
+<button type="button" id="plusun" class="gris">➕ Ajouter à la combinaison (même match)</button>
+<div id="combo"></div>
+<label>Réponse de la combinaison (2 paris ou plus)<select id="reponse"><option>Oui</option><option>Non</option></select></label>
+<div class="ligne"><label>Cote<input id="cote" inputmode="decimal" required></label>
+<label>Catégorie<select id="categorie"><option value="daily">Daily Tips</option><option value="single">Single Tips</option><option value="multi">Multi 5+ Odds</option></select></label></div>
+<button>Publier</button>
+</form>
+<h2>Résultats en attente</h2>
+<div id="attente"></div>
+<h2>Derniers terminés (pour corriger)</h2>
+<div id="finis"></div>
+<button id="sortir" class="gris">Se déconnecter</button>
+</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const dire = t => $("msg").textContent = t;
+const fr = n => String(n).replace(".", ",");
+
+// Types de paris : [code, nom, genre de valeur, texte affiché]
+const TYPES = [
+ ["1","Victoire domicile","",(a,b)=>`Victoire ${a}`],
+ ["x","Match nul","",()=>`Match nul`],
+ ["2","Victoire extérieur","",(a,b)=>`Victoire ${b}`],
+ ["1x","Double chance : domicile ou nul","",(a)=>`Double chance : ${a} ou nul`],
+ ["x2","Double chance : extérieur ou nul","",(a,b)=>`Double chance : ${b} ou nul`],
+ ["12","Pas de match nul","",(a,b)=>`Double chance : ${a} ou ${b}`],
+ ["plus","Plus de … buts","ligne",(a,b,v)=>`Plus de ${fr(v)} buts`],
+ ["moins","Moins de … buts","ligne",(a,b,v)=>`Moins de ${fr(v)} buts`],
+ ["btts","Les deux équipes marquent : oui","",()=>`Les deux équipes marquent : Oui`],
+ ["btts_non","Les deux équipes marquent : non","",()=>`Les deux équipes marquent : Non`],
+ ["equipe_plus","Au moins une équipe marque + de …","ligne",(a,b,v)=>`Au moins une équipe marque +${fr(v)} : Oui`],
+ ["dom_plus","Buts équipe domicile + de …","ligne",(a,b,v)=>`${a} : plus de ${fr(v)} buts`],
+ ["ext_plus","Buts équipe extérieur + de …","ligne",(a,b,v)=>`${b} : plus de ${fr(v)} buts`],
+ ["score","Score exact","score",(a,b,v)=>`Score exact : ${v}`],
+ ["pair","Total de buts pair","",()=>`Total de buts pair`],
+ ["impair","Total de buts impair","",()=>`Total de buts impair`],
+ ["dom_hand","Handicap domicile","hand",(a,b,v)=>`${a} handicap ${fr(v)}`],
+ ["ext_hand","Handicap extérieur","hand",(a,b,v)=>`${b} handicap ${fr(v)}`],
+ ["dom_zero","Domicile gagne sans encaisser","",(a)=>`${a} gagne sans encaisser`],
+ ["ext_zero","Extérieur gagne sans encaisser","",(a,b)=>`${b} gagne sans encaisser`],
+ ["mt_1","Mi-temps : domicile","",(a)=>`Mi-temps : ${a}`],
+ ["mt_x","Mi-temps : nul","",()=>`Mi-temps : match nul`],
+ ["mt_2","Mi-temps : extérieur","",(a,b)=>`Mi-temps : ${b}`],
+ ["mt_plus","Mi-temps : plus de … buts","ligne",(a,b,v)=>`Mi-temps : plus de ${fr(v)} buts`],
+ ["mt_moins","Mi-temps : moins de … buts","ligne",(a,b,v)=>`Mi-temps : moins de ${fr(v)} buts`],
+ ["manuel","✍️ Autre : écrire l’option moi-même","",()=>``]
+];
+
+// true = gagné, false = perdu, null = à décider à la main
+function juger(regle, score){
+  // Combinaison "a&b" : perdue si un seul pari perd, gagnée si tous gagnent
+  if (regle.startsWith("!")) { const x = juger(regle.slice(1), score); return x === null ? null : !x; }
+  const r = regle.split("&").map(x => jugerUn(x, score));
+  return r.includes(false) ? false : r.includes(null) ? null : true;
+}
+function jugerUn(regle, score){
+  const s = /^(\d{1,2})-(\d{1,2})$/.exec(score);
+  if (!s) return null;
+  const d = +s[1], e = +s[2], t = d + e;
+  const [code, v] = regle.split(":");
+  const n = Number(v);
+  switch (code) {
+    case "1": return d > e;
+    case "x": return d === e;
+    case "2": return e > d;
+    case "1x": return d >= e;
+    case "x2": return e >= d;
+    case "12": return d !== e;
+    case "plus": return t > n;
+    case "moins": return t < n;
+    case "btts": return d > 0 && e > 0;
+    case "btts_non": return d === 0 || e === 0;
+    case "equipe_plus": return Math.max(d, e) > n;
+    case "dom_plus": return d > n;
+    case "ext_plus": return e > n;
+    case "score": return score === v;
+    case "pair": return t % 2 === 0;
+    case "impair": return t % 2 === 1;
+    case "dom_hand": return d + n > e;
+    case "ext_hand": return e + n > d;
+    case "dom_zero": return d > e && e === 0;
+    case "ext_zero": return e > d && d === 0;
+    default: return null; // mi-temps et manuel
+  }
+}
+
+$("type").add(new Option("Choisir un pari", ""));
+TYPES.forEach(([c, nom]) => $("type").add(new Option(nom, c)));
+const typeChoisi = () => TYPES.find(t => t[0] === $("type").value) || ["","","",()=>""];
+function proposer(){
+  const t = typeChoisi();
+  $("prono").value = t[3]($("a").value.trim(), $("b").value.trim(), $("val").value.trim());
+}
+$("type").onchange = () => {
+  const genre = typeChoisi()[2];
+  $("lval").hidden = !genre;
+  $("val").required = !!genre;
+  $("lvaltxt").textContent = {ligne:"Nombre (ex. 2.5)", score:"Score (ex. 2-1)", hand:"Handicap (ex. -1.5 ou +1.5)"}[genre] || "";
+  $("val").value = "";
+  proposer();
+};
+["a","b","val"].forEach(id => $(id).oninput = proposer);
+
+// Combinaison de plusieurs paris sur le même match
+let combo = [];
+function lirePari(){
+  const code = $("type").value, genre = typeChoisi()[2], v = $("val").value.trim().replace(",", ".");
+  const texte = $("prono").value.trim();
+  if (!code) return dire("Choisis un type de pari.") || null;
+  if (genre === "ligne" && !/^\d{1,2}\.5$/.test(v)) return dire("Le nombre doit finir par .5 (ex. 2.5).") || null;
+  if (genre === "hand" && !/^[+-]\d\.5$/.test(v)) return dire("Handicap : écris -1.5 ou +1.5.") || null;
+  if (genre === "score" && !/^\d{1,2}-\d{1,2}$/.test(v)) return dire("Écris le score comme ceci : 2-1") || null;
+  if (!texte) return dire("Écris le texte affiché aux membres.") || null;
+  return {regle: genre ? `${code}:${v}` : code, texte};
+}
+function viderPari(){ $("type").value = ""; $("type").onchange(); }
+function montrerCombo(){
+  $("combo").replaceChildren(...combo.map((p, i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "gris"; b.textContent = `${p.texte}  ✕`;
+    b.style.cssText = "margin:0 6px 6px 0";
+    b.onclick = () => { combo.splice(i, 1); montrerCombo(); };
+    return b;
+  }));
+}
+$("plusun").onclick = () => {
+  const p = lirePari();
+  if (!p) return;
+  if (combo.some(x => x.regle === p.regle && x.texte === p.texte)) return dire("Ce pari est déjà ajouté.");
+  combo.push(p); montrerCombo(); viderPari();
+  dire("Ajouté. Choisis le pari suivant ou touche Publier.");
+};
+
+$("voir").onchange = () => $("mdp").type = $("voir").checked ? "text" : "password";
+if (!window.supabase) dire("Connexion impossible. Vérifie Internet puis recharge la page.");
+else {
+const sb = window.supabase.createClient("https://vybstbnfnppwemiinulf.supabase.co", "sb_publishable_C4LDPE6a27aViwNvpcWNJA_WuOnSbiR");
+
+async function demarrer(){
+  const {data:{session}} = await sb.auth.getSession();
+  $("login").hidden = !!session;
+  $("admin").hidden = true;
+  if (!session) return;
+  const {data, error} = await sb.from("admins").select("user_id");
+  if (error || !data.length) {
+    await sb.auth.signOut({scope:"local"});
+    $("login").hidden = false;
+    dire("Ce compte n’est pas administrateur.");
+    return;
+  }
+  $("admin").hidden = false;
+  charger();
+}
+
+function el(tag, texte, classe){
+  const x = document.createElement(tag);
+  if (texte) x.textContent = texte;
+  if (classe) x.className = classe;
+  return x;
+}
+
+async function ecrire(requete, ok){
+  dire("Patiente…");
+  const {data, error} = await requete.select();
+  if (error || !data.length) { dire("Refusé : " + (error ? error.message : "aucune ligne modifiée")); return false; }
+  dire(ok);
+  await charger();
+  return true;
+}
+
+function carte(m){
+  const art = el("article");
+  art.append(el("strong", `${m.equipe_a} - ${m.equipe_b}`), el("br"),
+    el("small", `${m.date.split("-").reverse().join("/")} ${m.heure.slice(0,5)} · ${m.ligue} · ${m.categorie}`),
+    el("br"), el("span", `${m.prono} (${fr(m.cote)})`));
+  const zone = el("div", "", "actions");
+  const score = el("input");
+  score.placeholder = "2-1"; score.value = m.score; score.setAttribute("aria-label", "Score");
+  const enregistrer = statut => {
+    const s = score.value.replace(/\s/g, "");
+    if (s && !/^\d{1,2}-\d{1,2}$/.test(s)) return dire("Écris le score comme ceci : 2-1");
+    if (!statut) {
+      if (!s) return dire("Écris d’abord le score.");
+      const r = juger(m.regle, s);
+      if (r === null) return dire("Ce pari se décide à la main : touche Gagné ou Perdu.");
+      statut = r ? "gagne" : "perdu";
+    }
+    ecrire(sb.from("pronostics").update({score: statut === "attente" ? "" : s, statut}).eq("id", m.id),
+      `${m.equipe_a} - ${m.equipe_b} : ${{gagne:"Gagné ✅", perdu:"Perdu ❌", attente:"remis en attente"}[statut]}`);
+  };
+  const bouton = (texte, action, classe) => { const b = el("button", texte, classe); b.type = "button"; b.onclick = action; return b; };
+  zone.append(score, bouton("Calculer", () => enregistrer()), bouton("Gagné", () => enregistrer("gagne")),
+    bouton("Perdu", () => enregistrer("perdu"), "non"));
+  if (m.statut !== "attente") {
+    art.append(el("br"), el("span", m.statut === "gagne" ? "✅ Gagné" : "❌ Perdu"));
+    zone.append(bouton("En attente", () => enregistrer("attente"), "gris"));
+  }
+  zone.append(bouton("Supprimer", () => {
+    if (confirm(`Supprimer ${m.equipe_a} - ${m.equipe_b} ?`)) ecrire(sb.from("pronostics").delete().eq("id", m.id), "Supprimé.");
+  }, "gris"));
+  art.append(zone);
+  return art;
+}
+
+async function charger(){
+  const {data, error} = await sb.from("pronostics").select("*").order("date", {ascending:false}).order("heure", {ascending:false}).limit(200);
+  if (error) return dire("Impossible de charger : " + error.message);
+  const attente = data.filter(m => m.statut === "attente").reverse();
+  $("attente").replaceChildren(...(attente.length ? attente.map(carte) : [el("p", "Aucun match en attente.")]));
+  $("finis").replaceChildren(...data.filter(m => m.statut !== "attente").slice(0, 20).map(carte));
+}
+
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  dire("Patiente…");
+  const {error} = await sb.auth.signInWithPassword({email: $("email").value.trim(), password: $("mdp").value});
+  if (error) return dire("Connexion refusée. Vérifie ton e-mail et ton mot de passe.");
+  dire("");
+  demarrer();
+};
+$("sortir").onclick = async () => { await sb.auth.signOut(); dire(""); demarrer(); };
+
+$("ajout").onsubmit = async e => {
+  e.preventDefault();
+  const paris = [...combo];
+  if ($("type").value || !paris.length) {
+    const p = lirePari();
+    if (!p) return;
+    if (!paris.some(x => x.regle === p.regle && x.texte === p.texte)) paris.push(p);
+  }
+  const cote = Number($("cote").value.replace(",", "."));
+  if (!(cote > 1 && cote < 1000)) return dire("Cote invalide.");
+  const ok = await ecrire(sb.from("pronostics").insert({date: $("date").value, heure: $("heure").value, ligue: $("ligue").value.trim(),
+    equipe_a: $("a").value.trim(), equipe_b: $("b").value.trim(), prono: paris.length > 1 ? `${paris.map(p => p.texte.replace(/\s*:\s*Oui$/i, "")).join(" & ")} - ${$("reponse").value}` : paris[0].texte,
+    regle: (paris.length > 1 && $("reponse").value === "Non" ? "!" : "") + paris.map(p => p.regle).join("&"), cote, categorie: $("categorie").value}), "Pronostic publié ✅");
+  if (ok) { ["a","b","cote"].forEach(id => $(id).value = ""); combo = []; $("reponse").value = "Oui"; montrerCombo(); viderPari(); }
+};
+demarrer();
+}
+</script>
+</body>
+</html>
